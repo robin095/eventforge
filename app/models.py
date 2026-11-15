@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Column, ForeignKey, Integer, String, Index, text
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -40,16 +40,19 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
     email = Column(String, nullable=False, unique=True)
+    hashed_password = Column(String, nullable = False)
 
     reservations = relationship("Reservation", back_populates="user")
 
 class Reservation(Base):
     __tablename__ = "reservations"
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_active_reservation_event_seat",
             "event_id",
             "seat_id",
-            name = "uq_reservation_event_seat"
+            unique=True,
+            postgresql_where=text("status = 'active'")
         ),
     )
 

@@ -30,6 +30,7 @@ class EventResponse(BaseModel):
 class UserCreate(BaseModel):
     name: str
     email: str
+    password: str
 
 class UserResponse(BaseModel):
     id: int
@@ -48,7 +49,6 @@ class SeatResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class ReservationCreate(BaseModel):
-    user_id: int
     event_id: int
     seat_id: int
 
@@ -60,3 +60,8 @@ class ReservationResponse(BaseModel):
     status: str
 
     model_config = ConfigDict(from_attributes=True)
+
+class UserLogin(BaseModel):
+    email: str
+    password: str
+

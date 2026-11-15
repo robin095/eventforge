@@ -5,6 +5,9 @@ from sqlalchemy import select
 
 from app.database import Base, engine, get_db
 from app import models, schemas
+from app.auth import (hash_password, verify_password, create_access_token)
+
+from app.auth import get_current_user
 
 Base.metadata.create_all(bind = engine)
 
@@ -13,6 +16,12 @@ app = FastAPI()
 @app.get("/")
 def root():
     return {"message": "EventForge API"}
+
+@app.get("/users/me", response_model = schemas.UserResponse)
+def get_me(
+        current_user: models.User = Depends(get_current_user)
+):
+    return current_user
 
 @app.get("/events", response_model=list[schemas.EventResponse])
 def get_events(db: Session = Depends(get_db)):
@@ -141,7 +150,8 @@ def create_user(
 ):
     db_user = models.User(
         name = user.name,
-        email = user.email
+        email = user.email,
+        hashed_password = hash_password(user.password)
     )
 
     db.add(db_user)
@@ -153,19 +163,9 @@ def create_user(
 @app.post("/reservations", response_model=schemas.ReservationResponse)
 def create_reservation(
         reservation: schemas.ReservationCreate,
+        current_user: models.User = Depends(get_current_user),
         db: Session = Depends(get_db)
 ):
-    user = (
-        db.query(models.User)
-        .filter(models.User.id == reservation.user_id)
-        .first()
-    )
-
-    if user is None:
-        raise HTTPException(
-            status_code=404,
-            detail="User not found"
-        )
 
     event =(
         db.query(models.Event)
@@ -200,7 +200,8 @@ def create_reservation(
     existing_reservation = (
         db.query(models.Reservation)
         .filter(models.Reservation.seat_id == reservation.seat_id,
-                models.Reservation.event_id == reservation.event_id)
+                models.Reservation.event_id == reservation.event_id,
+                models.Reservation.status == "active")
         .first()
     )
 
@@ -210,7 +211,7 @@ def create_reservation(
             detail="Seat is already reserved"
         )
     db_reservation = models.Reservation(
-        user_id = reservation.user_id,
+        user_id = current_user.id,
         event_id= reservation.event_id,
         seat_id = reservation.seat_id
     )
@@ -235,8 +236,10 @@ def create_reservation(
          )
 def get_reservation(
         reservation_id: int,
+        current_user: models.User = Depends(get_current_user),
         db: Session = Depends(get_db)
 ):
+
     reservation = (
         db.query(models.Reservation)
         .filter(models.Reservation.id == reservation_id)
@@ -249,6 +252,12 @@ def get_reservation(
             detail="Reservation not found"
         )
 
+    if reservation.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to view this reservation"
+        )
+
     return reservation
 
 @app.get("/users/{user_id}/reservations",
@@ -256,8 +265,15 @@ def get_reservation(
 )
 def get_user_reservations(
         user_id: int,
+        current_user: models.User = Depends(get_current_user),
         db: Session = Depends(get_db)
 ):
+    if current_user.id != user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to view these reservations"
+        )
+
     user = (
         db.query(models.User)
         .filter(models.User.id == user_id)
@@ -284,6 +300,7 @@ def get_user_reservations(
 )
 def cancel_reservation(
         reservation_id: int,
+        current_user: models.User = Depends(get_current_user),
         db: Session = Depends(get_db)
 ):
     reservation = db.scalar(
@@ -294,6 +311,12 @@ def cancel_reservation(
         raise HTTPException(
             status_code=404,
             detail = "Reservation not found"
+        )
+
+    if reservation.user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to cancel this reservation"
         )
 
     if reservation.status == "cancelled":
@@ -308,3 +331,35 @@ def cancel_reservation(
     db.refresh(reservation)
 
     return reservation
+
+@app.post("/login")
+def login(
+        credentials: schemas.UserLogin,
+        db: Session = Depends(get_db)
+):
+    user = db.scalar(
+        select(models.User)
+        .where(models.User.email == credentials.email)
+    )
+    if user is None:
+        raise HTTPException(
+            status_code = 401,
+            detail = "Invalid email or password"
+        )
+
+    if not verify_password(
+        credentials.password,
+        user.hashed_password
+    ):
+        raise HTTPException(
+            status_code = 401,
+            detail = "Invalid email or password"
+        )
+
+    access_token = create_access_token(user.id)
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }
+
