@@ -7,7 +7,7 @@ from app.database import Base, engine, get_db
 from app import models, schemas
 from app.auth import (hash_password, verify_password, create_access_token)
 
-from app.auth import get_current_user
+from app.auth import get_current_user, require_admin
 
 Base.metadata.create_all(bind = engine)
 
@@ -30,7 +30,9 @@ def get_events(db: Session = Depends(get_db)):
     return events
 
 @app.post("/events")
-def create_event(event: schemas.EventCreate, db: Session = Depends(get_db)):
+def create_event(event: schemas.EventCreate,
+                 db: Session = Depends(get_db),
+                 user: models.User = Depends(require_admin)):
     venue = db.query(models.Venue).filter(models.Venue.id == event.venue_id).first()
 
     if venue is None:
@@ -56,10 +58,11 @@ def get_venues(
     venues = db.query(models.Venue).all()
     return venues
 
-@app.post("/venues")
+@app.post("/venues", response_model=schemas.VenueResponse)
 def create_venue(
         venue: schemas.VenueCreate,
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        user:models.User = Depends(require_admin)
 ):
     db_venue = models.Venue(
         name = venue.name,
@@ -95,7 +98,8 @@ def get_seats(
 def create_seat(
         event_id: int,
         seat: schemas.SeatCreate,
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        user: models.User = Depends(require_admin)
 ):
     event = db.query(models.Event).filter(models.Event.id == event_id).first()
 
@@ -120,20 +124,24 @@ def create_seat(
 
 
 @app.get("/users", response_model=list[schemas.UserResponse])
-def get_users(db: Session = Depends(get_db)):
+def get_users(db: Session = Depends(get_db),
+              user: models.User = Depends(require_admin)):
     users = db.query(models.User).all()
     return users
 
 @app.get("/users/{user_id}", response_model=schemas.UserResponse)
 def get_user(
         user_id: int,
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        logged_in: models.User = Depends(get_current_user)
 ):
-    user = (
-        db.query(models.User)
-        .filter(models.User.id == user_id)
-        .first()
-    )
+    if logged_in.role != "admin" and logged_in.id != user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Not authorized to view this user"
+        )
+
+    user = (db.scalar(select(models.User).where(models.User.id == user_id)))
 
     if user is None:
         raise HTTPException(
@@ -148,6 +156,16 @@ def create_user(
         user: schemas.UserCreate,
         db: Session = Depends(get_db)
 ):
+    user_check = db.scalar(
+        select(models.User)
+        .where(models.User.email == user.email)
+    )
+    if user_check is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Email is already registered"
+        )
+
     db_user = models.User(
         name = user.name,
         email = user.email,
@@ -155,7 +173,16 @@ def create_user(
     )
 
     db.add(db_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        if e.orig.pgcode == "23505" and e.orig.diag.constraint_name == "users_email_key":
+            raise HTTPException(
+                status_code=409,
+                detail="Email is already registered"
+            )
+        raise
     db.refresh(db_user)
 
     return db_user

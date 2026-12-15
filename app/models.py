@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, String, Index, text
+from sqlalchemy import Column, ForeignKey, Integer, String, Index, text, CheckConstraint
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -36,11 +36,18 @@ class Seat(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('user', 'admin')",
+            name = "ck_users_role"
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
     email = Column(String, nullable=False, unique=True)
     hashed_password = Column(String, nullable = False)
+    role = Column(String, default="user", server_default="user", nullable = False)
 
     reservations = relationship("Reservation", back_populates="user")
 
